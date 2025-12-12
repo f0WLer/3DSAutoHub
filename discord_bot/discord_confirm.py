@@ -1,0 +1,163 @@
+"""Discord DM confirmation bot.
+
+Sends an image to a configured user and waits for a yes/no reply.
+Used to manually confirm starting or stopping longer-running sequences.
+Configuration is provided via environment variables:
+    - DISCORD_BOT_TOKEN
+    - DISCORD_TARGET_USER_ID
+"""
+
+import discord
+import sys
+import os
+from discord.ext import commands
+from helpers.manager_client import send_manager_cmd
+from helpers.config import RESET_SEQUENCE_SCRIPT
+
+DISCORD_BOT_TOKEN = os.getenv("DISCORD_BOT_TOKEN", "")
+# Enable Developer Mode in Discord and copy the user ID
+TARGET_USER_ID = int(os.getenv("DISCORD_TARGET_USER_ID", "0"))
+
+"""
+Commands:
+ - reset | r: stop any running sequence and start RESET_SEQUENCE_SCRIPT
+ - stop  | s: stop any running sequence
+
+The default RESET_SEQUENCE_SCRIPT is configured in controllers.config.
+"""
+
+# ----------------- Discord Bot Setup -----------------
+intents = discord.Intents.default()
+intents.message_content = True
+intents.dm_messages = True
+
+bot = commands.Bot(command_prefix="!", intents=intents)
+
+# Track pending confirmation state
+pending_confirmation = None  # Will store: {'user_id': int, 'message_id': int}
+IMAGE_TO_SEND = None  # Image path set by notify_discord.py
+
+
+@bot.event
+async def on_ready():
+    global IMAGE_TO_SEND
+    print(f"[DISCORD] Bot logged in as {bot.user}")
+
+    # If IMAGE_TO_SEND is set, send it automatically
+    if IMAGE_TO_SEND:
+        print(f"[DISCORD] Sending image: {IMAGE_TO_SEND}")
+        await send_image(IMAGE_TO_SEND)
+        IMAGE_TO_SEND = None
+    else:
+        print(f"[DISCORD] Waiting for send_image() to be called...")
+
+
+@bot.event
+async def on_message(message):
+    # Ignore bot's own messages
+    if message.author == bot.user:
+        return
+
+    # Only process DMs when we're waiting for confirmation
+    if not isinstance(message.channel, discord.DMChannel):
+        return
+
+    global pending_confirmation
+    if pending_confirmation is None:
+        return
+
+    # Check if this is the user we're waiting for
+    if message.author.id != pending_confirmation["user_id"]:
+        return
+
+    content = message.content.strip().lower()
+
+    if content in ["reset", "r"]:
+        await message.channel.send("🔄 Reset requested. Restarting sequence...")
+        ok, resp = send_manager_cmd(f"STOP_AND_START {RESET_SEQUENCE_SCRIPT}")
+        status = f"Manager response: {resp}" if ok else f"Error: {resp}"
+        await message.channel.send(status)
+        print(f"[DISCORD] User requested RESET. Manager response: {resp}")
+        pending_confirmation = None
+
+    elif content in ["stop", "s"]:
+        await message.channel.send("🛑 Stop requested. Stopping sequence...")
+        ok, resp = send_manager_cmd("STOP")
+        status = f"Manager response: {resp}" if ok else f"Error: {resp}"
+        await message.channel.send(status)
+        print(f"[DISCORD] User requested STOP. Manager response: {resp}")
+        pending_confirmation = None
+
+    else:
+        await message.channel.send('Please reply with "reset (r)" or "stop (s)".')
+
+
+async def send_image(image_path):
+    """Send an image to the target user and wait for yes/no response."""
+    global pending_confirmation
+
+    if not os.path.exists(image_path):
+        print(f"[DISCORD] Error: Image not found: {image_path}")
+        return False
+
+    if TARGET_USER_ID == 0:
+        print("[DISCORD] Error: TARGET_USER_ID not configured")
+        return False
+
+    try:
+        user = await bot.fetch_user(TARGET_USER_ID)
+        if user is None:
+            print(f"[DISCORD] Error: Could not find user {TARGET_USER_ID}")
+            return False
+
+        # Send DM with image
+        with open(image_path, "rb") as f:
+            file = discord.File(f, filename=os.path.basename(image_path))
+            msg = await user.send("Please confirm:", file=file)
+            await user.send(
+                "Reply with **reset (r)** to restart the configured sequence, or **stop (s)** to stop any running sequence."
+            )
+
+        pending_confirmation = {"user_id": user.id, "message_id": msg.id}
+        print(f"[DISCORD] Image sent to {user.name}. Waiting for reply...")
+        return True
+
+    except discord.Forbidden:
+        print(
+            f"[DISCORD] Error: Cannot send DM to user {TARGET_USER_ID}. User may have DMs disabled."
+        )
+        return False
+    except Exception as e:
+        print(f"[DISCORD] Error sending image: {e}")
+        return False
+
+
+# ----------------- Main Entry Point -----------------
+def run_bot():
+    """Start the Discord bot."""
+    if not DISCORD_BOT_TOKEN:
+        print("[DISCORD] Error: DISCORD_BOT_TOKEN not configured!")
+        print("Set environment variable DISCORD_BOT_TOKEN.")
+        return
+
+    print("[DISCORD] Starting bot...")
+    bot.run(DISCORD_BOT_TOKEN)
+
+
+if __name__ == "__main__":
+    # If an image path is provided, send it after the bot logs in
+    if len(sys.argv) > 1:
+        image_path = sys.argv[1]
+
+        async def startup():
+            await bot.wait_until_ready()
+            await send_image(image_path)
+
+        @bot.event
+        async def on_ready():
+            print(f"[DISCORD] Bot logged in as {bot.user}")
+            await startup()
+
+        run_bot()
+    else:
+        run_bot()
