@@ -40,13 +40,19 @@ def start_sequence(script_path):
     with lock:
         if active_proc is not None and active_proc.poll() is None:
             return False, f"Already running: {active_name}"
-        if not os.path.exists(script_path):
-            return False, f"Script not found: {script_path}"
         try:
             # Run sequences from the project root so package imports like
             # `helpers.controller_client` resolve without sys.path hacks.
             project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            proc = subprocess.Popen([sys.executable, script_path], cwd=project_root)
+            # Resolve relative script paths against project root
+            script_full = (
+                script_path
+                if os.path.isabs(script_path)
+                else os.path.join(project_root, script_path)
+            )
+            if not os.path.exists(script_full):
+                return False, f"Script not found: {script_full}"
+            proc = subprocess.Popen([sys.executable, script_full], cwd=project_root)
             active_proc = proc
             active_name = os.path.basename(script_path)
             return True, f"Started: {active_name}"
