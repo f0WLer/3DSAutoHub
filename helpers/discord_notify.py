@@ -12,13 +12,17 @@ from .paths import DISCORD_BOT_DIR
 
 
 def notify(image_path, python_exe=None):
-    """Spawn the Discord notifier process for `image_path`.
+    """Spawn the Discord notifier process for `image_path` and return the handle.
 
     Args:
         image_path: Path to the image file to send.
         python_exe: Optional Python executable to use (defaults to current).
+
+    Returns:
+        `subprocess.Popen` process handle so callers can gate future launches
+        while the notifier is running.
     """
     exe = python_exe or sys.executable
-    subprocess.Popen(
+    return subprocess.Popen(
         [exe, str(DISCORD_BOT_DIR / "notify_discord.py"), str(Path(image_path))]
     )

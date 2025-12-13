@@ -14,6 +14,35 @@ from discord.ext import commands
 from helpers.manager_client import send_manager_cmd
 from helpers.config import RESET_SEQUENCE_SCRIPT
 
+def _load_env_file():
+    """Load variables from a .env file in project root if present.
+
+    Only sets variables that are not already defined in the environment.
+    Supports lines in the form KEY=VALUE without quotes; ignores comments.
+    """
+    try:
+        # Project root: one directory up from this file's parent
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env_path = os.path.join(project_root, ".env")
+        if os.path.exists(env_path):
+            with open(env_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    v = v.strip().strip('"').strip("'")
+                    if k and (os.getenv(k) is None):
+                        os.environ[k] = v
+    except Exception:
+        # Fail silently; .env is optional
+        pass
+
+_load_env_file()
+
 DISCORD_BOT_TOKEN = os.getenv("DISCORD_BOT_TOKEN", "")
 # Enable Developer Mode in Discord and copy the user ID
 TARGET_USER_ID = int(os.getenv("DISCORD_TARGET_USER_ID", "0"))
@@ -79,6 +108,11 @@ async def on_message(message):
         await message.channel.send(status)
         print(f"[DISCORD] User requested RESET. Manager response: {resp}")
         pending_confirmation = None
+        # Close the bot after handling to end the notifier process
+        try:
+            await bot.close()
+        except Exception:
+            pass
 
     elif content in ["stop", "s"]:
         await message.channel.send("🛑 Stop requested. Stopping sequence...")
@@ -87,6 +121,11 @@ async def on_message(message):
         await message.channel.send(status)
         print(f"[DISCORD] User requested STOP. Manager response: {resp}")
         pending_confirmation = None
+        # Close the bot after handling to end the notifier process
+        try:
+            await bot.close()
+        except Exception:
+            pass
 
     else:
         await message.channel.send('Please reply with "reset (r)" or "stop (s)".')

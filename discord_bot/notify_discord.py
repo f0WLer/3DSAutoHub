@@ -7,8 +7,14 @@ Usage:
 import sys
 import os
 
-# Import the discord_confirm module
-from discord_bot import discord_confirm
+# Import the discord_confirm module with a minimal fallback for direct runs
+try:
+    from discord_bot import discord_confirm
+except ModuleNotFoundError:
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if project_root not in sys.path:
+        sys.path.insert(0, project_root)
+    from discord_bot import discord_confirm
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
