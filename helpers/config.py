@@ -38,6 +38,14 @@ USE_CLAHE = True
 CLAHE_CLIP = 3.0
 CLAHE_TILE = (8, 8)
 
+# Scene detection thresholds
+# Minimum area to consider a rectangle a screen
+MIN_SCREEN_AREA = 40000
+# Number of matches to consider target detected
+MATCH_THRESHOLD = 180
+# Seconds between launching the same script/notification
+DETECTION_COOLDOWN = 5.0
+
 
 def get_clahe(
     use: bool = USE_CLAHE, clip: float = CLAHE_CLIP, tile: tuple = CLAHE_TILE

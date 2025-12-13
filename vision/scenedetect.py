@@ -30,12 +30,13 @@ from helpers.config import (
     USE_CLAHE,
     CLAHE_CLIP,
     CLAHE_TILE,
+    MIN_SCREEN_AREA,
+    MATCH_THRESHOLD,
+    DETECTION_COOLDOWN,
     get_clahe,
 )  # noqa: E402
 
-MIN_SCREEN_AREA = 40000  # minimum area to consider a rectangle a screen
-MATCH_THRESHOLD = 200  # number of matches to consider target detected
-DETECTION_COOLDOWN = 5.0  # seconds between launching the same script
+# Thresholds are defined in helpers.config
 
 # Contrast / preprocessing tweaks are centralized in vision.config
 
@@ -52,6 +53,8 @@ from vision.utils import order_points, stack_images_vertically  # noqa: E402
 
 # Load targets once at startup (delegated to vision.targets.load_targets)
 targets = load_targets(TARGET_SCRIPT_MAP)
+# Track Discord notifier process to avoid repeated prompts
+discord_proc = None
 
 # Mouse callback for ROI selection
 drawing = False  # True if mouse is pressed
@@ -165,19 +168,32 @@ def handle_detection_action(
     if current_time - last_ts >= DETECTION_COOLDOWN:
         try:
             if script and str(script).startswith("DISCORD:"):
-                # Save screenshot and notify Discord
-                if last_screen_bgr is not None:
-                    try:
-                        output_path = TARGET_DIR / "output.png"
-                        cv2.imwrite(str(output_path), last_screen_bgr)
-                        print(
-                            f"Saved {output_path.name}, launching Discord notification for {best_target['name']}"
-                        )
-                        discord_notify(output_path)
-                    except Exception as e:
-                        print(f"Failed to save/notify Discord: {e}")
+                # Avoid launching multiple bots: if one is running, skip
+                global discord_proc
+                if discord_proc is not None and discord_proc.poll() is None:
+                    # still awaiting confirmation; defer further prompts
+                    print("Discord notifier already running; skipping new prompt.")
                 else:
-                    print("No screen image available for Discord notification")
+                    # First stop any running sequence to prevent overlap
+                    try:
+                        ok, resp = send_manager_cmd("STOP")
+                        print("Manager response:", resp if ok else f"ERR {resp}")
+                    except Exception as e:
+                        print(f"Failed to stop manager before Discord notify: {e}")
+
+                    # Save screenshot and notify Discord
+                    if last_screen_bgr is not None:
+                        try:
+                            output_path = TARGET_DIR / "output.png"
+                            cv2.imwrite(str(output_path), last_screen_bgr)
+                            print(
+                                f"Saved {output_path.name}, launching Discord notification for {best_target['name']}"
+                            )
+                            discord_proc = discord_notify(output_path)
+                        except Exception as e:
+                            print(f"Failed to save/notify Discord: {e}")
+                    else:
+                        print("No screen image available for Discord notification")
             elif script:
                 print(f"Requesting manager to STOP_AND_START: {script}")
                 ok, resp = send_manager_cmd(f"STOP_AND_START {script}")
@@ -197,7 +213,7 @@ def handle_detection_action(
 # ----------------- Main Loop -----------------
 def main():
     """Main detection loop: capture frames, detect screen, match targets, trigger actions."""
-    cap = cv2.VideoCapture(0)  # Use default camera; change index if needed
+    cap = cv2.VideoCapture(1)  # Use default camera; change index if needed
     cv2.namedWindow("Camera Feed")
     cv2.setMouseCallback("Camera Feed", mouse_callback)
 
