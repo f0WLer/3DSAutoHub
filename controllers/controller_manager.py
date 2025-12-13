@@ -11,7 +11,14 @@ import subprocess
 import sys
 import os
 import pygame
-from helpers.config import MANAGER_HOST, MANAGER_PORT, CONTROLLER_HOST, CONTROLLER_PORT
+# Ensure project root is on sys.path when run directly.
+try:
+    from helpers.config import MANAGER_HOST, MANAGER_PORT, CONTROLLER_HOST, CONTROLLER_PORT
+except ModuleNotFoundError:
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if project_root not in sys.path:
+        sys.path.insert(0, project_root)
+    from helpers.config import MANAGER_HOST, MANAGER_PORT, CONTROLLER_HOST, CONTROLLER_PORT
 
 HOST = MANAGER_HOST
 PORT = MANAGER_PORT  # control port for start/stop/status

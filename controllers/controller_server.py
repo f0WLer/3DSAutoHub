@@ -12,8 +12,18 @@ It uses vgamepad to synthesize Xbox-style controller inputs on Windows.
 
 import socket
 import time
+import os
+import sys
+# Ensure project root is on sys.path when run directly.
+try:
+    from helpers.config import CONTROLLER_HOST, CONTROLLER_PORT
+except ModuleNotFoundError:
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if project_root not in sys.path:
+        sys.path.insert(0, project_root)
+    from helpers.config import CONTROLLER_HOST, CONTROLLER_PORT
+
 from vgamepad import VX360Gamepad, XUSB_BUTTON
-from helpers.config import CONTROLLER_HOST, CONTROLLER_PORT
 
 
 def get_button(name):
