@@ -33,6 +33,9 @@ from helpers.config import (
     MIN_SCREEN_AREA,
     MATCH_THRESHOLD,
     DETECTION_COOLDOWN,
+    PEEK_FLAG_NAME,
+    PEEK_OUTPUT_NAME,
+    CAMERA_DEVICE_INDEX,
     get_clahe,
 )  # noqa: E402
 
@@ -50,11 +53,14 @@ from vision.targets import load_targets  # noqa: E402
 from vision.match import match_targets  # noqa: E402
 from vision.utils import order_points, stack_images_vertically  # noqa: E402
 
-
-# Load targets once at startup (delegated to vision.targets.load_targets)
 targets = load_targets(TARGET_SCRIPT_MAP)
 # Track Discord notifier process to avoid repeated prompts
 discord_proc = None
+# On-demand peek trigger file
+from datetime import datetime
+PEEK_FLAG_PATH = TARGET_DIR / PEEK_FLAG_NAME
+PEEK_OUTPUT_PATH = TARGET_DIR / PEEK_OUTPUT_NAME
+last_saved_ts = 0.0
 
 # Mouse callback for ROI selection
 drawing = False  # True if mouse is pressed
@@ -158,6 +164,21 @@ def detect_screen(
     return screen_box
 
 
+# ----------------- Action Helpers -----------------
+def _start_mapped_script(script: str) -> None:
+    print(f"Requesting manager to STOP_AND_START: {script}")
+    ok, resp = send_manager_cmd(f"STOP_AND_START {script}")
+    print("Manager response:", resp if ok else f"ERR {resp}")
+
+
+def _stop_active_sequence(best_target: Dict[str, Any]) -> None:
+    print(
+        f"Requesting manager to STOP (no script mapped for {best_target.get('name','unknown')})"
+    )
+    ok, resp = send_manager_cmd("STOP")
+    print("Manager response:", resp if ok else f"ERR {resp}")
+
+
 # ----------------- Handle Detection Action -----------------
 def handle_detection_action(
     best_target: Dict[str, Any], current_time: float, last_screen_bgr: np.ndarray
@@ -195,25 +216,22 @@ def handle_detection_action(
                     else:
                         print("No screen image available for Discord notification")
             elif script:
-                print(f"Requesting manager to STOP_AND_START: {script}")
-                ok, resp = send_manager_cmd(f"STOP_AND_START {script}")
-                print("Manager response:", resp if ok else f"ERR {resp}")
+                _start_mapped_script(script)
             else:
-                # no script for this target, but still request manager to stop any active sequence
-                print(
-                    f"Requesting manager to STOP (no script mapped for {best_target['name']})"
-                )
-                ok, resp = send_manager_cmd("STOP")
-                print("Manager response:", resp if ok else f"ERR {resp}")
+                _stop_active_sequence(best_target)
             best_target["_last_trigger"] = current_time
         except Exception as e:
-            print(f"Failed to contact manager for {best_target['name']}: {e}")
+            import traceback
+            tb = traceback.format_exc()
+            name = best_target.get('name', 'unknown')
+            script_info = best_target.get('script', 'None')
+            print(f"Failed to contact manager for {name} (script={script_info}): {e}\n{tb}")
 
 
 # ----------------- Main Loop -----------------
 def main():
     """Main detection loop: capture frames, detect screen, match targets, trigger actions."""
-    cap = cv2.VideoCapture(1)  # Use default camera; change index if needed
+    cap = cv2.VideoCapture(CAMERA_DEVICE_INDEX)
     cv2.namedWindow("Camera Feed")
     cv2.setMouseCallback("Camera Feed", mouse_callback)
 
@@ -378,6 +396,28 @@ def main():
 
         # Main camera feed
         cv2.imshow("Camera Feed", frame_debug)
+
+        # ----------------- On-demand Peek Handling -----------------
+        # If a peek flag is present, save the most recent warped screen or current frame
+        try:
+            if PEEK_FLAG_PATH.exists():
+                img_to_save = None
+                if last_screen_bgr is not None:
+                    img_to_save = last_screen_bgr
+                else:
+                    # fall back to current frame
+                    img_to_save = frame
+                if img_to_save is not None:
+                    cv2.imwrite(str(PEEK_OUTPUT_PATH), img_to_save)
+                    last_saved_ts = time.time()
+                    print(f"Saved on-demand peek to {PEEK_OUTPUT_PATH.name} at {datetime.now().strftime('%H:%M:%S')}\n")
+                # remove the flag regardless to avoid repeated writes
+                try:
+                    PEEK_FLAG_PATH.unlink()
+                except Exception:
+                    pass
+        except Exception as e:
+            print(f"Peek handling error: {e}")
 
         k = cv2.waitKey(1) & 0xFF
         if k == ord("q"):
