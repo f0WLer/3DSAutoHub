@@ -12,16 +12,35 @@ import sys
 import os
 import pygame
 # Ensure project root is on sys.path when run directly.
-try:
-    from helpers.config import MANAGER_HOST, MANAGER_PORT, CONTROLLER_HOST, CONTROLLER_PORT
-except ModuleNotFoundError:
-    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if project_root not in sys.path:
-        sys.path.insert(0, project_root)
-    from helpers.config import MANAGER_HOST, MANAGER_PORT, CONTROLLER_HOST, CONTROLLER_PORT
+project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if project_root not in sys.path:
+    sys.path.insert(0, project_root)
+from helpers import ui_components as ui
+from helpers.config import (
+    MANAGER_HOST,
+    MANAGER_PORT,
+    CONTROLLER_HOST,
+    CONTROLLER_PORT,
+    CONTROL_DEFAULT_HOLD,
+)
 
 HOST = MANAGER_HOST
 PORT = MANAGER_PORT  # control port for start/stop/status
+
+# UI Constants
+UI_WIDTH = 400
+UI_HEIGHT = 300
+UI_BUTTON_RADIUS = 20
+UI_CENTER_CIRCLE_RADIUS = 44
+UI_HOME_OFFSET = 44
+UI_HOME_WIDTH = 88
+UI_HOME_HEIGHT = 34
+UI_CLUTCH_WIDTH = 80
+UI_CLUTCH_HEIGHT = 20
+UI_AUTORESET_WIDTH = 80
+UI_AUTORESET_HEIGHT = 26
+UI_BOT_BUTTON_WIDTH = 100
+UI_BOT_BUTTON_HEIGHT = 26
 
 # Only one active sequence at a time
 active_proc = None
@@ -30,6 +49,17 @@ lock = threading.Lock()
 # Clutch: when True, prevent sending to the controller and starting sequences
 clutch_enabled = False
 state_lock = threading.Lock()
+
+
+def _project_root():
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _resolve_script_path(script_path: str) -> str:
+    """Resolve a sequence script path relative to project root if needed."""
+    if os.path.isabs(script_path):
+        return script_path
+    return os.path.join(_project_root(), script_path)
 
 
 def start_sequence(script_path):
@@ -43,18 +73,14 @@ def start_sequence(script_path):
         try:
             # Run sequences from the project root so package imports like
             # `helpers.controller_client` resolve without sys.path hacks.
-            project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            project_root = _project_root()
             # Resolve relative script paths against project root
-            script_full = (
-                script_path
-                if os.path.isabs(script_path)
-                else os.path.join(project_root, script_path)
-            )
+            script_full = _resolve_script_path(script_path)
             if not os.path.exists(script_full):
                 return False, f"Script not found: {script_full}"
             proc = subprocess.Popen([sys.executable, script_full], cwd=project_root)
             active_proc = proc
-            active_name = os.path.basename(script_path)
+            active_name = os.path.basename(script_full)
             return True, f"Started: {active_name}"
         except Exception as e:
             return False, str(e)
@@ -91,6 +117,31 @@ def status():
         return f"ACTIVE {active_name}"
 
 
+def _handle_start(arg: str) -> str:
+    if not arg:
+        return "ERR missing script"
+    ok, msg = start_sequence(arg)
+    return f"{'OK' if ok else 'ERR'} {msg}"
+
+
+def _handle_stop_and_start(arg: str) -> str:
+    if not arg:
+        return "ERR missing script"
+    stop_sequence()
+    ok, msg = start_sequence(arg)
+    return f"{'OK' if ok else 'ERR'} {msg}"
+
+
+def _handle_control(arg: str) -> str:
+    if not arg:
+        return "ERR missing button"
+    parts = arg.split()
+    button = parts[0].upper()
+    hold = float(parts[1]) if len(parts) > 1 else CONTROL_DEFAULT_HOLD
+    ok, msg = press_button_once(button, hold_time=hold)
+    return f"{'OK' if ok else 'ERR'} {msg}"
+
+
 def handle_client(conn, addr):
     with conn:
         data = conn.recv(1024).decode().strip()
@@ -104,20 +155,13 @@ def handle_client(conn, addr):
             resp = status()
         elif cmd == "STOP":
             ok, msg = stop_sequence()
-            resp = ("OK " if ok else "ERR ") + msg
+            resp = f"{'OK' if ok else 'ERR'} {msg}"
         elif cmd == "START":
-            if not arg:
-                resp = "ERR missing script"
-            else:
-                ok, msg = start_sequence(arg)
-                resp = ("OK " if ok else "ERR ") + msg
+            resp = _handle_start(arg)
         elif cmd == "STOP_AND_START":
-            if not arg:
-                resp = "ERR missing script"
-            else:
-                stop_sequence()
-                ok, msg = start_sequence(arg)
-                resp = ("OK " if ok else "ERR ") + msg
+            resp = _handle_stop_and_start(arg)
+        elif cmd == "CONTROL":
+            resp = _handle_control(arg)
         else:
             resp = "ERR unknown command"
 
@@ -178,30 +222,133 @@ def press_button_once(button_name, hold_time=0.08):
     return True, "OK"
 
 
-def run_pygame_gui():
-    pygame.init()
-    width = 400
-    height = 300
-    screen = pygame.display.set_mode((width, height))
-    pygame.display.set_caption("Controller Pad")
-    clock = pygame.time.Clock()
-
-    cx = width // 2
-    cy = height // 2
-    r = 44
-    btn_radius = 20
-    home_offset = 44
-
-    # Positions: X at 12 o'clock, A at 3, B at 6, Y at 9
-    pos = {
+def _build_button_positions(cx, cy):
+    """Build button position map for X/Y/A/B/HOME."""
+    r = UI_CENTER_CIRCLE_RADIUS
+    return {
         "X": (cx, cy - r, "XUSB_GAMEPAD_Y"),
         "A": (cx + r, cy, "XUSB_GAMEPAD_B"),
         "B": (cx, cy + r, "XUSB_GAMEPAD_A"),
         "Y": (cx - r, cy, "XUSB_GAMEPAD_X"),
-        "HOME": (cx, cy + r + home_offset, "XUSB_GAMEPAD_RIGHT_THUMB"),
+        "HOME": (cx, cy + r + UI_HOME_OFFSET, "XUSB_GAMEPAD_RIGHT_THUMB"),
     }
 
-    font = pygame.font.SysFont(None, 20)
+
+def _build_ui_rects():
+    """Build all UI control rectangles."""
+    return {
+        "clutch": pygame.Rect(UI_WIDTH - 10 - UI_CLUTCH_WIDTH, 10, UI_CLUTCH_WIDTH, UI_CLUTCH_HEIGHT),
+        "autoreset": pygame.Rect(UI_WIDTH - 10 - UI_AUTORESET_WIDTH, UI_HEIGHT - 10 - UI_AUTORESET_HEIGHT, UI_AUTORESET_WIDTH, UI_AUTORESET_HEIGHT),
+        "bot": pygame.Rect(10, UI_HEIGHT - 10 - UI_BOT_BUTTON_HEIGHT, UI_BOT_BUTTON_WIDTH, UI_BOT_BUTTON_HEIGHT),
+    }
+
+
+def _draw_game_button(screen, font, label, x, y, btn_name):
+    """Draw a single game button (circle)."""
+    ui.draw_circular_button(screen, (x, y), UI_BUTTON_RADIUS, label, font)
+
+
+def _draw_home_button(screen, font, x, y):
+    """Draw the HOME button (rounded rectangle)."""
+    rect = pygame.Rect(
+        x - UI_HOME_WIDTH // 2,
+        y - UI_HOME_HEIGHT // 2,
+        UI_HOME_WIDTH,
+        UI_HOME_HEIGHT
+    )
+    ui.draw_button(screen, rect, "HOME", font)
+
+
+def _draw_clutch_checkbox(screen, font, clutch_rect):
+    """Draw clutch checkbox with current state."""
+    with state_lock:
+        ce = clutch_enabled
+    ui.draw_checkbox(screen, clutch_rect, "Clutch", ce, font)
+
+
+def _draw_autoreset_button(screen, font, ar_rect):
+    """Draw autoreset button."""
+    ui.draw_button(screen, ar_rect, "Autoreset", font)
+
+
+def _draw_bot_button(screen, font, bot_rect, bot_running):
+    """Draw Discord bot button with status indicator."""
+    btn_color = ui.COLOR_BUTTON_ACTIVE if bot_running else ui.COLOR_BUTTON
+    ui.draw_button(screen, bot_rect, "Launch Bot", font, btn_color, ui.COLOR_TEXT)
+
+
+def _manage_bot_process(global_bot_proc, action="check"):
+    """Unified bot process management (check/launch/terminate)."""
+    proc = global_bot_proc.get("proc")
+    
+    if action == "check":
+        return proc is not None and proc.poll() is None
+    
+    elif action == "launch":
+        if proc is not None and proc.poll() is None:
+            print("[MANAGER] Discord bot already running.")
+            return
+        try:
+            bot_path = os.path.join(_project_root(), "discord_bot", "discord_confirm.py")
+            if not os.path.exists(bot_path):
+                print("[MANAGER] Discord bot not found:", bot_path)
+                return
+            global_bot_proc["proc"] = subprocess.Popen([sys.executable, bot_path], cwd=_project_root())
+            print("[MANAGER] Discord bot launched.")
+        except Exception as e:
+            print("[MANAGER] Failed to launch Discord bot:", e)
+    
+    elif action == "terminate":
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                proc.kill()
+            print("[MANAGER] Discord bot stopped.")
+
+
+def _handle_clutch_click():
+    """Toggle clutch state."""
+    global clutch_enabled
+    with state_lock:
+        clutch_enabled = not clutch_enabled
+
+
+def _handle_autoreset_click():
+    """Trigger autoreset sequence."""
+    script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sequences", "restart.py")
+    stop_sequence()
+    ok, msg = start_sequence(script_path)
+    print(f"Autoreset: {msg}")
+
+
+def _handle_game_button_click(mx, my, pos):
+    """Check if any game button was clicked and press it."""
+    for label, (x, y, btn_name) in pos.items():
+        if label == "HOME":
+            rect = pygame.Rect(x - UI_HOME_WIDTH // 2, y - UI_HOME_HEIGHT // 2, UI_HOME_WIDTH, UI_HOME_HEIGHT)
+            if rect.collidepoint(mx, my):
+                press_button_once(btn_name)
+                return True
+        else:
+            if (mx - x) ** 2 + (my - y) ** 2 <= UI_BUTTON_RADIUS ** 2:
+                press_button_once(btn_name)
+                return True
+    return False
+
+
+def run_pygame_gui():
+    """Run the pygame controller UI."""
+    screen, clock = ui.create_window(UI_WIDTH, UI_HEIGHT, "Controller Pad")
+    font = ui.init_font(20)
+
+    # Build button positions and UI control rects
+    pos = _build_button_positions(UI_WIDTH // 2, UI_HEIGHT // 2)
+    rects = _build_ui_rects()
+
+    # Track launched Discord bot process
+    global_bot_proc = {"proc": None}
 
     running = True
     while running:
@@ -210,103 +357,37 @@ def run_pygame_gui():
                 running = False
             elif evt.type == pygame.MOUSEBUTTONDOWN and evt.button == 1:
                 mx, my = evt.pos
-                # check clutch box area first
-                # clutch box anchored top-right
-                cb_x = width - 10
-                cb_y = 10
-                cb_w = 80
-                cb_h = 20
-                if cb_x - cb_w <= mx <= cb_x and cb_y <= my <= cb_y + cb_h:
-                    with state_lock:
-                        global clutch_enabled
-                        clutch_enabled = not clutch_enabled
-                    continue
+                
+                # Check UI controls
+                if rects["clutch"].collidepoint(mx, my):
+                    _handle_clutch_click()
+                elif rects["autoreset"].collidepoint(mx, my):
+                    _handle_autoreset_click()
+                elif rects["bot"].collidepoint(mx, my):
+                    _manage_bot_process(global_bot_proc, "launch")
+                else:
+                    _handle_game_button_click(mx, my, pos)
 
-                # check autoreset button (bottom-right)
-                ar_w = 80
-                ar_h = 26
-                ar_x = width - 10 - ar_w
-                ar_y = height - 10 - ar_h
-                if ar_x <= mx <= ar_x + ar_w and ar_y <= my <= ar_y + ar_h:
-                    # run restart.py via manager (stop current then start)
-                    script_path = os.path.join(
-                        os.path.dirname(os.path.abspath(__file__)),
-                        "sequences",
-                        "restart.py",
-                    )
-                    print("Autoreset requested:", script_path)
-                    stop_sequence()
-                    ok, msg = start_sequence(script_path)
-                    print("Autoreset response:", ok, msg)
-                    continue
-                for label, (x, y, btn_name) in pos.items():
-                    if label == "HOME":
-                        # HOME is a rounded rectangle button centered at (x,y)
-                        home_w = 88
-                        home_h = 34
-                        home_rect = pygame.Rect(
-                            x - home_w // 2, y - home_h // 2, home_w, home_h
-                        )
-                        if home_rect.collidepoint(mx, my):
-                            press_button_once(btn_name)
-                    else:
-                        dx = mx - x
-                        dy = my - y
-                        if dx * dx + dy * dy <= btn_radius * btn_radius:
-                            press_button_once(btn_name)
-
-        # draw
-        screen.fill((30, 30, 30))
+        # Draw
+        screen.fill(ui.COLOR_BG)
+        
+        # Draw game buttons
         for label, (x, y, btn_name) in pos.items():
-            # draw rounded rectangle for HOME, circles for others
             if label == "HOME":
-                home_w = 88
-                home_h = 34
-                rect = pygame.Rect(x - home_w // 2, y - home_h // 2, home_w, home_h)
-                try:
-                    pygame.draw.rect(screen, (200, 200, 200), rect, border_radius=8)
-                except TypeError:
-                    # older pygame: fall back to plain rect
-                    pygame.draw.rect(screen, (200, 200, 200), rect)
-                txt = font.render(label, True, (10, 10, 10))
-                tx = rect.x + rect.width // 2 - txt.get_width() // 2
-                ty = rect.y + rect.height // 2 - txt.get_height() // 2
-                screen.blit(txt, (tx, ty))
+                _draw_home_button(screen, font, x, y)
             else:
-                pygame.draw.circle(screen, (200, 200, 200), (x, y), btn_radius)
-                txt = font.render(label, True, (10, 10, 10))
-                tx = x - txt.get_width() // 2
-                ty = y - txt.get_height() // 2
-                screen.blit(txt, (tx, ty))
-
-        # draw clutch checkbox (top-right)
-        cb_x = width - 10
-        cb_y = 10
-        cb_w = 80
-        cb_h = 20
-        rect_x = cb_x - cb_w
-        pygame.draw.rect(screen, (80, 80, 80), (rect_x, cb_y, cb_w, cb_h))
-        with state_lock:
-            ce = clutch_enabled
-        box_color = (200, 80, 80) if ce else (40, 200, 40)
-        # small square inside
-        pygame.draw.rect(screen, box_color, (rect_x + 4, cb_y + 4, cb_h - 8, cb_h - 8))
-        lbl = font.render("Clutch", True, (220, 220, 220))
-        screen.blit(lbl, (rect_x + cb_h, cb_y + 2))
-
-        # draw autoreset button (bottom-right)
-        ar_w = 80
-        ar_h = 26
-        ar_x = width - 10 - ar_w
-        ar_y = height - 10 - ar_h
-        pygame.draw.rect(screen, (60, 60, 60), (ar_x, ar_y, ar_w, ar_h))
-        ar_lbl = font.render("Autoreset", True, (220, 220, 220))
-        screen.blit(ar_lbl, (ar_x + 8, ar_y + 4))
+                _draw_game_button(screen, font, label, x, y, btn_name)
+        
+        # Draw UI controls
+        _draw_clutch_checkbox(screen, font, rects["clutch"])
+        _draw_autoreset_button(screen, font, rects["autoreset"])
+        _draw_bot_button(screen, font, rects["bot"], _manage_bot_process(global_bot_proc, "check"))
 
         pygame.display.flip()
         clock.tick(30)
 
     pygame.quit()
+    _manage_bot_process(global_bot_proc, "terminate")
 
 
 if __name__ == "__main__":

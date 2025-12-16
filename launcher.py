@@ -21,12 +21,29 @@ from helpers.process_manager import (
     CONSOLE_MAX_LINES,
 )
 from helpers import console_forwarder
+from helpers import ui_components as ui
+import helpers.config as config
 
 # Script paths
 BASE_DIR = Path(__file__).resolve().parent
 SCENEDETECT = BASE_DIR / "vision" / "scenedetect.py"
 CONTROLLER_SERVER = BASE_DIR / "controllers" / "controller_server.py"
 CONTROLLER_MANAGER = BASE_DIR / "controllers" / "controller_manager.py"
+
+# UI Constants
+UI_WIDTH = 420
+UI_HEIGHT = 300
+UI_BUTTON_WIDTH = 200
+UI_BUTTON_HEIGHT = 40
+UI_BUTTON_GAP = 20
+UI_INDICATOR_RADIUS = 12
+UI_INDICATOR_OFFSET = 30
+UI_CONSOLE_MARGIN = 10
+UI_CONSOLE_BTN_WIDTH = 90
+UI_CONSOLE_BTN_HEIGHT = 28
+UI_CAM_BOX_WIDTH = 35
+UI_CAM_BOX_HEIGHT = 28
+UI_CAM_BOX_MARGIN = 8
 
 consoles_visible = False
 CONSOLE_PORT = 60001
@@ -35,9 +52,7 @@ console_conn = None
 console_proc = None
 
 # process management is handled by helpers/process_manager
-
 # Connection handling is managed by helpers.console_forwarder
-
 
 def start_console_viewer(width, height):
     """Start the external console viewer process and TCP server for it to connect."""
@@ -78,169 +93,210 @@ def stop_console_viewer():
     console_proc = None
 
 
-# process lifecycle helpers are provided by helpers/process_manager
-
-
-def run_gui():
-    """Run the launcher GUI."""
-    pygame.init()
-    width, height = 400, 300
-    screen = pygame.display.set_mode((width, height))
-    pygame.display.set_caption("3DS Automation Hub")
-    clock = pygame.time.Clock()
-
-    font_title = pygame.font.SysFont(None, 32)
-    font_normal = pygame.font.SysFont(None, 24)
-    font_small = pygame.font.SysFont(None, 18)
-    # Button layout (labels and scripts only; positions computed once)
-    buttons = [
+def _build_button_configs():
+    """Build list of button configurations."""
+    return [
         {"label": "Scene Detect", "key": "scenedetect", "script": SCENEDETECT},
         {"label": "Controller Server", "key": "server", "script": CONTROLLER_SERVER},
         {"label": "Controller Manager", "key": "manager", "script": CONTROLLER_MANAGER},
     ]
 
-    # compute positions once
-    # button + indicator sizing
-    btn_w = 200
-    btn_h = 40
-    # space between button right edge and indicator center
-    indicator_offset = 30
-    indicator_radius = 12
-    # compute btn_x so the button+indicator group is horizontally centered
-    btn_x = (width - (btn_w + indicator_offset + indicator_radius)) // 2
-    gap = 20
-    n = len(buttons)
-    total_h = n * btn_h + (n - 1) * gap
-    start_y = height // 2 - total_h // 2
 
-    console_margin = 10
-    console_btn_w = 90
-    console_btn_h = 28
-    console_btn_rect = pygame.Rect(
-        width - console_margin - console_btn_w,
-        height - console_margin - console_btn_h,
-        console_btn_w,
-        console_btn_h,
+def _compute_button_layout(buttons):
+    """Compute button positions for centered layout."""
+    btn_x = (UI_WIDTH - (UI_BUTTON_WIDTH + UI_INDICATOR_OFFSET + UI_INDICATOR_RADIUS)) // 2
+    n = len(buttons)
+    total_h = n * UI_BUTTON_HEIGHT + (n - 1) * UI_BUTTON_GAP
+    start_y = UI_HEIGHT // 2 - total_h // 2
+    return btn_x, start_y
+
+
+def _compute_console_button_rect():
+    """Compute console toggle button rectangle."""
+    return pygame.Rect(
+        UI_WIDTH - UI_CONSOLE_MARGIN - UI_CONSOLE_BTN_WIDTH,
+        UI_HEIGHT - UI_CONSOLE_MARGIN - UI_CONSOLE_BTN_HEIGHT,
+        UI_CONSOLE_BTN_WIDTH,
+        UI_CONSOLE_BTN_HEIGHT,
     )
 
-    running = True
-    global consoles_visible, console_conn
-    while running:
-        for evt in pygame.event.get():
-            if evt.type == pygame.QUIT:
-                running = False
-            elif evt.type == pygame.MOUSEBUTTONDOWN and evt.button == 1:
-                mx, my = evt.pos
-                # console toggle button (bottom-right)
-                if console_btn_rect.collidepoint(mx, my):
-                    consoles_visible = not consoles_visible
-                    if consoles_visible:
-                        start_console_viewer(width, height)
-                    else:
-                        stop_console_viewer()
-                    continue
 
-                for i, btn in enumerate(buttons):
-                    btn_y = start_y + i * (btn_h + gap)
-                    if btn_x <= mx <= btn_x + btn_w and btn_y <= my <= btn_y + btn_h:
-                        # Toggle: start if not running, stop if running
-                        if is_running(btn["key"]):
-                            ok, msg = stop_process(btn["key"])
-                            print(f"{btn['label']}: {msg}")
-                        else:
-                            ok, msg = start_process(btn["key"], btn["script"])
-                            print(f"{btn['label']}: {msg}")
-                        break
+def _drain_process_queues():
+    """Drain process output queues into buffers and forward to console."""
+    for key, q in proc_queues.items():
+        buf = proc_buffers.get(key)
+        try:
+            while True:
+                line = q.get_nowait()
+                # normalize line endings
+                if isinstance(line, bytes):
+                    line = line.decode(errors="replace")
+                buf.append(line)
+                if len(buf) > CONSOLE_MAX_LINES:
+                    buf.pop(0)
+                # forward to external console viewer via forwarder helper
+                try:
+                    console_forwarder.send(key, line)
+                except Exception:
+                    # if forwarder fails, keep buffering locally
+                    pass
+        except queue.Empty:
+            pass
 
-        # Drain process queues into buffers
-        for key, q in proc_queues.items():
-            buf = proc_buffers.get(key)
-            try:
-                while True:
-                    line = q.get_nowait()
-                    # normalize line endings
-                    if isinstance(line, bytes):
-                        line = line.decode(errors="replace")
-                    buf.append(line)
-                    if len(buf) > CONSOLE_MAX_LINES:
-                        buf.pop(0)
-                    # forward to external console viewer via forwarder helper
-                    try:
-                        console_forwarder.send(key, line)
-                    except Exception:
-                        # if forwarder fails, keep buffering locally
-                        pass
-            except queue.Empty:
-                pass
 
-        # Draw
-        screen.fill((20, 20, 25))
+def _draw_title(screen, font_title):
+    """Draw the main title centered at top."""
+    ui.draw_centered_text(screen, "3DS Automation Hub", UI_WIDTH // 2, 20, font_title)
 
-        # Title
-        title = font_title.render("3DS Automation Hub", True, (220, 220, 220))
-        screen.blit(title, (width // 2 - title.get_width() // 2, 20))
 
-        # Consoles toggle button (bottom-right)
-        c_color = (60, 120, 60) if consoles_visible else (80, 80, 80)
-        pygame.draw.rect(screen, c_color, console_btn_rect)
-        pygame.draw.rect(screen, (150, 150, 150), console_btn_rect, 2)
-        c_label = font_small.render("Consoles", True, (240, 240, 240))
-        screen.blit(
-            c_label,
-            (
-                console_btn_rect.x
-                + (console_btn_rect.width - c_label.get_width()) // 2,
-                console_btn_rect.y
-                + (console_btn_rect.height - c_label.get_height()) // 2,
-            ),
-        )
+def _draw_console_button(screen, font_small, console_btn_rect):
+    """Draw the console toggle button."""
+    c_color = ui.COLOR_BUTTON_ACTIVE if consoles_visible else ui.COLOR_BUTTON_INACTIVE
+    c_label = "Consoles"
+    ui.draw_button(screen, console_btn_rect, c_label, font_small, c_color, ui.COLOR_TEXT)
 
-        # Buttons and indicators (centered)
-        for i, btn in enumerate(buttons):
-            btn_y = start_y + i * (btn_h + gap)
 
-            running_state = is_running(btn["key"])
+def _draw_process_button(screen, font_normal, btn, btn_x, btn_y):
+    """Draw a single process button with indicator."""
+    running_state = is_running(btn["key"])
 
-            # Button background
-            btn_color = (60, 120, 60) if running_state else (80, 80, 80)
-            pygame.draw.rect(screen, btn_color, (btn_x, btn_y, btn_w, btn_h))
-            pygame.draw.rect(screen, (150, 150, 150), (btn_x, btn_y, btn_w, btn_h), 2)
+    # Button
+    btn_color = ui.COLOR_BUTTON_ACTIVE if running_state else ui.COLOR_BUTTON_INACTIVE
+    btn_rect = pygame.Rect(btn_x, btn_y, UI_BUTTON_WIDTH, UI_BUTTON_HEIGHT)
+    ui.draw_button(screen, btn_rect, btn["label"], font_normal, btn_color, ui.COLOR_TEXT)
 
-            # Button label
-            label_text = btn["label"]
-            label = font_normal.render(label_text, True, (240, 240, 240))
-            label_x = btn_x + btn_w // 2 - label.get_width() // 2
-            label_y = btn_y + btn_h // 2 - label.get_height() // 2
-            screen.blit(label, (label_x, label_y))
+    # Status indicator (circle)
+    indicator_x = btn_x + UI_BUTTON_WIDTH + 30
+    indicator_y = btn_y + UI_BUTTON_HEIGHT // 2
+    ui.draw_indicator(screen, (indicator_x, indicator_y), UI_INDICATOR_RADIUS, running_state)
 
-            # Status indicator (circle)
-            indicator_x = btn_x + btn_w + 30
-            indicator_y = btn_y + btn_h // 2
-            indicator_radius = 12
-            indicator_color = (80, 200, 80) if running_state else (200, 80, 80)
-            pygame.draw.circle(
-                screen, indicator_color, (indicator_x, indicator_y), indicator_radius
-            )
-            pygame.draw.circle(
-                screen, (200, 200, 200), (indicator_x, indicator_y), indicator_radius, 2
-            )
 
-        # Instructions
-        help_text = font_normal.render("Click to start/stop", True, (150, 150, 150))
-        screen.blit(help_text, (width // 2 - help_text.get_width() // 2, height - 40))
+def _draw_camera_index_box(screen, font_small, btn_x, scene_btn_y):
+    """Draw camera device index box next to Scene Detect button."""
+    box_x = btn_x + UI_BUTTON_WIDTH + UI_INDICATOR_OFFSET + UI_INDICATOR_RADIUS * 2 + UI_CAM_BOX_MARGIN
+    box_y = scene_btn_y + (UI_BUTTON_HEIGHT - UI_CAM_BOX_HEIGHT) // 2
+    box_rect = pygame.Rect(box_x, box_y, UI_CAM_BOX_WIDTH, UI_CAM_BOX_HEIGHT)
+    
+    # Draw box
+    ui.draw_button(screen, box_rect, str(config.CAMERA_DEVICE_INDEX), font_small, ui.COLOR_BUTTON, ui.COLOR_TEXT)
+    return box_rect
 
-        pygame.display.flip()
-        clock.tick(10)  # Lower refresh rate for status monitoring
 
-    # Cleanup: stop all running processes
+def _draw_help_text(screen, font_normal):
+    """Draw help/instruction text at bottom."""
+    ui.draw_centered_text(screen, "Click to start/stop", UI_WIDTH // 2, UI_HEIGHT - 40, font_normal, ui.COLOR_TEXT_DIM)
+
+
+def _handle_console_button_click():
+    """Toggle console visibility."""
+    global consoles_visible
+    consoles_visible = not consoles_visible
+    if consoles_visible:
+        start_console_viewer(UI_WIDTH, UI_HEIGHT)
+    else:
+        stop_console_viewer()
+
+
+def _handle_process_button_click(btn):
+    """Toggle process state (start/stop)."""
+    if is_running(btn["key"]):
+        ok, msg = stop_process(btn["key"])
+        print(f"{btn['label']}: {msg}")
+    else:
+        ok, msg = start_process(btn["key"], btn["script"])
+        print(f"{btn['label']}: {msg}")
+
+
+def _handle_camera_index_click(increment=True):
+    """Change camera device index (left click = increment, right click = decrement)."""
+    if increment:
+        config.CAMERA_DEVICE_INDEX = (config.CAMERA_DEVICE_INDEX + 1) % 10
+    else:
+        config.CAMERA_DEVICE_INDEX = (config.CAMERA_DEVICE_INDEX - 1) % 10
+    print(f"Camera device index: {config.CAMERA_DEVICE_INDEX}")
+
+
+def _cleanup_all_processes(buttons):
+    """Stop all running processes on shutdown."""
     for key in list(proc_queues.keys()):
         if is_running(key):
             stop_process(key)
-    # stop external console viewer if running
     try:
         stop_console_viewer()
     except Exception:
         pass
+
+
+def _draw_help_text(screen, font):
+    """Draw help text at bottom."""
+    ui.draw_centered_text(screen, "Click to start/stop processes", UI_WIDTH // 2, UI_HEIGHT - 30, font, ui.COLOR_TEXT_DIM)
+
+# process lifecycle helpers are provided by helpers/process_manager
+
+def run_gui():
+    """Run the launcher GUI."""
+    screen, clock = ui.create_window(UI_WIDTH, UI_HEIGHT, "3DS Automation Hub")
+
+    font_title = ui.init_font(32)
+    font_normal = ui.init_font(22)
+    font_small = ui.init_font(18)
+    
+    # Build button configs and compute layout
+    buttons = _build_button_configs()
+    btn_x, start_y = _compute_button_layout(buttons)
+    console_btn_rect = _compute_console_button_rect()
+
+    running = True
+    cam_box_rect = None
+    while running:
+        for evt in pygame.event.get():
+            if evt.type == pygame.QUIT:
+                running = False
+            elif evt.type == pygame.MOUSEBUTTONDOWN:
+                mx, my = evt.pos
+                
+                # Check console toggle button
+                if evt.button == 1 and console_btn_rect.collidepoint(mx, my):
+                    _handle_console_button_click()
+                    continue
+                
+                # Check camera index box
+                if cam_box_rect and cam_box_rect.collidepoint(mx, my):
+                    _handle_camera_index_click(increment=(evt.button == 1))
+                    continue
+
+                # Check process buttons
+                if evt.button == 1:
+                    for i, btn in enumerate(buttons):
+                        btn_y = start_y + i * (UI_BUTTON_HEIGHT + UI_BUTTON_GAP)
+                        if btn_x <= mx <= btn_x + UI_BUTTON_WIDTH and btn_y <= my <= btn_y + UI_BUTTON_HEIGHT:
+                            _handle_process_button_click(btn)
+                            break
+
+        # Drain process queues and forward to console
+        _drain_process_queues()
+
+        # Draw
+        screen.fill(ui.COLOR_BG)
+        _draw_title(screen, font_title)
+        _draw_console_button(screen, font_small, console_btn_rect)
+        
+        # Draw all process buttons
+        for i, btn in enumerate(buttons):
+            btn_y = start_y + i * (UI_BUTTON_HEIGHT + UI_BUTTON_GAP)
+            _draw_process_button(screen, font_normal, btn, btn_x, btn_y)
+            
+            # Draw camera index box next to Scene Detect button
+            if i == 0:
+                cam_box_rect = _draw_camera_index_box(screen, font_small, btn_x, btn_y)
+        
+        _draw_help_text(screen, font_normal)
+        
+        pygame.display.flip()
+        clock.tick(10)  # Lower refresh rate for status monitoring
+
+    # Cleanup
+    _cleanup_all_processes(buttons)
     pygame.quit()
 
 

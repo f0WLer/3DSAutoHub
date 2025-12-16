@@ -23,6 +23,9 @@ CONTROLLER_PORT = 9999
 RESET_SEQUENCE_SCRIPT = "controllers/sequences/restart.py"
 
 # ----------------- Vision / Targets -----------------
+# Camera device index (0 = default, 1 = external, etc.)
+CAMERA_DEVICE_INDEX = 0
+
 # Map target image files to actions
 # - A string path starts a sequence via controller_manager (STOP_AND_START)
 # - None/"" stops any running sequence
@@ -45,6 +48,17 @@ MIN_SCREEN_AREA = 40000
 MATCH_THRESHOLD = 180
 # Seconds between launching the same script/notification
 DETECTION_COOLDOWN = 5.0
+
+# ----------------- On-demand Peek / Control -----------------
+# Filenames used by on-demand peek handshake
+PEEK_FLAG_NAME = "peek.request"
+PEEK_OUTPUT_NAME = "output.png"
+
+# Default hold time for CONTROL button presses (seconds)
+CONTROL_DEFAULT_HOLD = 0.08
+
+# Max seconds the bot waits for a peek image
+DISCORD_PEEK_TIMEOUT = 2.0
 
 
 def get_clahe(
