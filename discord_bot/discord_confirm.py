@@ -11,8 +11,20 @@ import discord
 import sys
 import os
 from discord.ext import commands
-from helpers.manager_client import send_manager_cmd
-from helpers.config import RESET_SEQUENCE_SCRIPT
+try:
+    from helpers.manager_client import send_manager_cmd
+    from helpers.config import RESET_SEQUENCE_SCRIPT
+    from helpers.paths import TARGET_DIR
+except ModuleNotFoundError:
+    # Ensure project root on sys.path when running this file directly
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if project_root not in sys.path:
+        sys.path.insert(0, project_root)
+    from helpers.manager_client import send_manager_cmd
+    from helpers.config import RESET_SEQUENCE_SCRIPT
+    from helpers.paths import TARGET_DIR
+import time
+from helpers.config import PEEK_FLAG_NAME, PEEK_OUTPUT_NAME, DISCORD_PEEK_TIMEOUT
 
 def _load_env_file():
     """Load variables from a .env file in project root if present.
@@ -63,22 +75,78 @@ intents.dm_messages = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 # Track pending confirmation state
-pending_confirmation = None  # Will store: {'user_id': int, 'message_id': int}
+pending_confirmation = None  # {'user_id': int, 'message_id': int}
 IMAGE_TO_SEND = None  # Image path set by notify_discord.py
 
 
-@bot.event
-async def on_ready():
-    global IMAGE_TO_SEND
-    print(f"[DISCORD] Bot logged in as {bot.user}")
+async def handle_reset(message):
+    await message.channel.send("🔄 Reset requested. Restarting sequence...")
+    ok, resp = send_manager_cmd(f"STOP_AND_START {RESET_SEQUENCE_SCRIPT}")
+    status = f"Manager response: {resp}" if ok else f"Error: {resp}"
+    await message.channel.send(status)
+    print(f"[DISCORD] User requested RESET. Manager response: {resp}")
 
-    # If IMAGE_TO_SEND is set, send it automatically
-    if IMAGE_TO_SEND:
-        print(f"[DISCORD] Sending image: {IMAGE_TO_SEND}")
-        await send_image(IMAGE_TO_SEND)
-        IMAGE_TO_SEND = None
-    else:
-        print(f"[DISCORD] Waiting for send_image() to be called...")
+
+async def handle_stop(message):
+    await message.channel.send("🛑 Stop requested. Stopping sequence...")
+    ok, resp = send_manager_cmd("STOP")
+    status = f"Manager response: {resp}" if ok else f"Error: {resp}"
+    await message.channel.send(status)
+    print(f"[DISCORD] User requested STOP. Manager response: {resp}")
+
+
+async def handle_control(message, content):
+    parts = content.split()
+    btn = parts[1].upper() if len(parts) > 1 else None
+    hold = parts[2] if len(parts) > 2 else None
+    if not btn:
+        await message.channel.send("Usage: control <BUTTON> [hold_seconds]")
+        return
+    cmd = f"CONTROL {btn}" + (f" {hold}" if hold else "")
+    ok, resp = send_manager_cmd(cmd)
+    status = f"Manager response: {resp}" if ok else f"Error: {resp}"
+    await message.channel.send(status)
+    print(f"[DISCORD] CONTROL {btn} -> {resp}")
+
+
+async def handle_peek(message):
+    try:
+        flag_path = TARGET_DIR / PEEK_FLAG_NAME
+        out_path = TARGET_DIR / PEEK_OUTPUT_NAME
+        with open(flag_path, "w", encoding="utf-8") as f:
+            f.write("peek")
+        # small wait loop (polling) for better reliability
+        import asyncio
+
+        deadline = time.time() + DISCORD_PEEK_TIMEOUT
+        while time.time() < deadline:
+            if os.path.exists(out_path):
+                break
+            await asyncio.sleep(0.1)
+        if os.path.exists(out_path):
+            # ensure file has content; if zero-length, wait briefly once more
+            try:
+                size = os.path.getsize(out_path)
+            except Exception:
+                size = 0
+            if size == 0:
+                import asyncio
+                await asyncio.sleep(0.2)
+                try:
+                    size = os.path.getsize(out_path)
+                except Exception:
+                    size = 0
+            if size > 0:
+                with open(out_path, "rb") as f:
+                    file = discord.File(f, filename=out_path.name)
+                    await message.channel.send(content="Last viewed frame:", file=file)
+                print(f"[DISCORD] Sent on-demand peek image {out_path}")
+            else:
+                await message.channel.send("Peek image not available yet (empty file).")
+        else:
+            await message.channel.send("Peek image not available yet.")
+    except Exception as e:
+        await message.channel.send(f"Error sending peek: {e}")
 
 
 @bot.event
@@ -87,48 +155,44 @@ async def on_message(message):
     if message.author == bot.user:
         return
 
-    # Only process DMs when we're waiting for confirmation
+    # Only process DMs
     if not isinstance(message.channel, discord.DMChannel):
-        return
-
-    global pending_confirmation
-    if pending_confirmation is None:
-        return
-
-    # Check if this is the user we're waiting for
-    if message.author.id != pending_confirmation["user_id"]:
         return
 
     content = message.content.strip().lower()
 
+    # Allow utility commands anytime from the target user
+    if message.author.id == TARGET_USER_ID:
+        if content in ["peek", "p"]:
+            await handle_peek(message)
+            return
+        if content.startswith("control ") or content.startswith("c "):
+            await handle_control(message, content)
+            return
+
+    # For reset/stop, require an active pending confirmation and the target user
+    global pending_confirmation
+    if pending_confirmation is None:
+        return
+    if message.author.id != pending_confirmation["user_id"]:
+        return
+
     if content in ["reset", "r"]:
-        await message.channel.send("🔄 Reset requested. Restarting sequence...")
-        ok, resp = send_manager_cmd(f"STOP_AND_START {RESET_SEQUENCE_SCRIPT}")
-        status = f"Manager response: {resp}" if ok else f"Error: {resp}"
-        await message.channel.send(status)
-        print(f"[DISCORD] User requested RESET. Manager response: {resp}")
+        await handle_reset(message)
         pending_confirmation = None
-        # Close the bot after handling to end the notifier process
         try:
             await bot.close()
         except Exception:
             pass
-
     elif content in ["stop", "s"]:
-        await message.channel.send("🛑 Stop requested. Stopping sequence...")
-        ok, resp = send_manager_cmd("STOP")
-        status = f"Manager response: {resp}" if ok else f"Error: {resp}"
-        await message.channel.send(status)
-        print(f"[DISCORD] User requested STOP. Manager response: {resp}")
+        await handle_stop(message)
         pending_confirmation = None
-        # Close the bot after handling to end the notifier process
         try:
             await bot.close()
         except Exception:
             pass
-
     else:
-        await message.channel.send('Please reply with "reset (r)" or "stop (s)".')
+        await message.channel.send('Commands: reset (r), stop (s), peek (p), control (c) <BUTTON> [hold]')
 
 
 async def send_image(image_path):

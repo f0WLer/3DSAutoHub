@@ -26,13 +26,29 @@ except ModuleNotFoundError:
 from vgamepad import VX360Gamepad, XUSB_BUTTON
 
 
+ALIAS_MAP = {
+    "A": "XUSB_GAMEPAD_A",
+    "B": "XUSB_GAMEPAD_B",
+    "X": "XUSB_GAMEPAD_X",
+    "Y": "XUSB_GAMEPAD_Y",
+    "LB": "XUSB_GAMEPAD_LEFT_SHOULDER",
+    "RB": "XUSB_GAMEPAD_RIGHT_SHOULDER",
+    "L3": "XUSB_GAMEPAD_LEFT_THUMB",
+    "R3": "XUSB_GAMEPAD_RIGHT_THUMB",
+    "BACK": "XUSB_GAMEPAD_BACK",
+    "START": "XUSB_GAMEPAD_START",
+    "HOME": "XUSB_GAMEPAD_RIGHT_THUMB",
+}
+
 def get_button(name):
     """Resolve a button name to the XUSB_BUTTON constant.
 
     Returns the attribute on failure prints a warning and returns None.
     """
+    # map simple aliases to full XUSB names
+    mapped = ALIAS_MAP.get(name.upper(), name)
     try:
-        return getattr(XUSB_BUTTON, name)
+        return getattr(XUSB_BUTTON, mapped)
     except AttributeError:
         print(f"[SERVER] Invalid button: {name}")
         return None
