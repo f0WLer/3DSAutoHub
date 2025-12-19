@@ -10,6 +10,7 @@ Configuration is provided via environment variables:
 import discord
 import sys
 import os
+import subprocess
 from discord.ext import commands
 try:
     from helpers.manager_client import send_manager_cmd
@@ -58,6 +59,48 @@ _load_env_file()
 DISCORD_BOT_TOKEN = os.getenv("DISCORD_BOT_TOKEN", "")
 # Enable Developer Mode in Discord and copy the user ID
 TARGET_USER_ID = int(os.getenv("DISCORD_TARGET_USER_ID", "0"))
+
+def _kill_existing_instances():
+    """Kill any existing Discord bot instances before starting."""
+    try:
+        current_pid = os.getpid()
+        # On Windows, use tasklist to find Python processes
+        result = subprocess.run(
+            ['powershell', '-Command', 
+             f'Get-WmiObject Win32_Process -Filter "name=\'python.exe\'" | Where-Object {{$_.CommandLine -like "*discord_confirm.py*" -or $_.CommandLine -like "*notify_discord.py*"}} | Select-Object ProcessId,CommandLine | ConvertTo-Json'],
+            capture_output=True,
+            text=True,
+            timeout=5
+        )
+        
+        if result.returncode == 0 and result.stdout.strip():
+            import json
+            processes = result.stdout.strip()
+            if processes:
+                # Handle single object (not in array) vs array
+                try:
+                    proc_list = json.loads(processes)
+                    if isinstance(proc_list, dict):
+                        proc_list = [proc_list]
+                except:
+                    proc_list = []
+                
+                killed_count = 0
+                for proc in proc_list:
+                    pid = proc.get('ProcessId')
+                    if pid and pid != current_pid:
+                        try:
+                            subprocess.run(['taskkill', '/F', '/PID', str(pid)], 
+                                         capture_output=True, timeout=3)
+                            killed_count += 1
+                        except:
+                            pass
+                
+                if killed_count > 0:
+                    print(f"[DISCORD] Killed {killed_count} existing bot instance(s)")
+    except Exception as e:
+        # Fail silently - not critical if we can't kill existing instances
+        pass
 
 """
 Commands:
@@ -149,6 +192,17 @@ async def handle_peek(message):
         await message.channel.send(f"Error sending peek: {e}")
 
 
+async def handle_kill(message):
+    """Terminate this bot instance."""
+    await message.channel.send("🔌 Terminating this bot instance...")
+    print("[DISCORD] User requested bot termination")
+    try:
+        await bot.close()
+    except Exception:
+        pass
+    sys.exit(0)
+
+
 @bot.event
 async def on_message(message):
     # Ignore bot's own messages
@@ -165,6 +219,9 @@ async def on_message(message):
     if message.author.id == TARGET_USER_ID:
         if content in ["peek", "p"]:
             await handle_peek(message)
+            return
+        if content in ["kill", "k"]:
+            await handle_kill(message)
             return
         if content.startswith("control ") or content.startswith("c "):
             await handle_control(message, content)
@@ -192,7 +249,7 @@ async def on_message(message):
         except Exception:
             pass
     else:
-        await message.channel.send('Commands: reset (r), stop (s), peek (p), control (c) <BUTTON> [hold]')
+        await message.channel.send('Commands: reset (r), stop (s), peek (p), control (c) <BUTTON> [hold], kill (k)')
 
 
 async def send_image(image_path):
@@ -238,6 +295,9 @@ async def send_image(image_path):
 # ----------------- Main Entry Point -----------------
 def run_bot():
     """Start the Discord bot."""
+    # Kill any existing instances first
+    _kill_existing_instances()
+    
     if not DISCORD_BOT_TOKEN:
         print("[DISCORD] Error: DISCORD_BOT_TOKEN not configured!")
         print("Set environment variable DISCORD_BOT_TOKEN.")
